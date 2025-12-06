@@ -82,3 +82,24 @@ def analysis(ticker: str = "TCS.NS"):
 
     except Exception as e:
         return {"error": str(e)}
+@app.get("/ohlc")
+def ohlc(ticker: str = "RELIANCE.NS"):
+    try:
+        m5 = yf.download(ticker, period="5d", interval="5m")
+        if m5.empty:
+            return {"error": "No OHLC data"}
+        
+        data = []
+        for i, (index, row) in enumerate(m5.iterrows()):
+            data.append({
+                "time": int(index.timestamp()),
+                "open": float(row["Open"]),
+                "high": float(row["High"]),
+                "low": float(row["Low"]),
+                "close": float(row["Close"])
+            })
+
+        return data
+    except Exception as e:
+        return {"error": str(e)}
+
