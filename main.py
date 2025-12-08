@@ -97,6 +97,13 @@ def home():
 
 
 @app.get("/analysis")
+@app.get("/ohlc")
+def ohlc(ticker: str = "RELIANCE.NS"):
+    df = get_ohlc(ticker, "1h")
+    if df.empty:
+        return []
+    return df.to_dict(orient="records")
+
 def analysis(ticker: str = "RELIANCE.NS"):
     df = get_ohlc(ticker, "1h")
     swings = detect_swings(df)
@@ -107,3 +114,4 @@ def analysis(ticker: str = "RELIANCE.NS"):
         "bias": bias,
         "swings": swings
     }
+
