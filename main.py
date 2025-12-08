@@ -5,22 +5,33 @@ import pandas as pd
 
 app = FastAPI()
 
+# Enable CORS for frontend communication
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["*"]
+    allow_headers=["*"],
 )
 
+# ---------------------------------------------
+# 📈 Smart Money Engine v2 — Structure + Bias
+# ---------------------------------------------
+
 def get_ohlc(ticker, interval):
-    data = yf.download(tickers=ticker, period="5d", interval=interval)
+    data = yf.download(
+        tickers=ticker,
+        period="7d",
+        interval=interval,
+        progress=False
+    )
 
     if data.empty:
         return pd.DataFrame()
 
-    # Standardize column names
     data.reset_index(inplace=True)
+
+    # rename columns for consistency
     data.rename(columns={
         'Datetime': 'time',
         'Open': 'open',
@@ -40,14 +51,26 @@ def detect_swings(df):
         return swings
 
     for i in range(2, len(df) - 2):
-        high = df['high'][i]
-        low = df['low'][i]
+        high = df.iloc[i]['high']
+        low = df.iloc[i]['low']
 
-        if high > df['high'][i-1] and high > df['high'][i+1]:
-            swings.append({"time": int(df['time'][i]), "type": "HH", "price": float(high)})
+        # Swing High (HH)
+        if (high > df.iloc[i-1]['high'] and high > df.iloc[i+1]['high'] and
+            high > df.iloc[i-2]['high'] and high > df.iloc[i+2]['high']):
+            swings.append({
+                "time": int(df.iloc[i]['time']),
+                "type": "HH",
+                "price": float(high)
+            })
 
-        if low < df['low'][i-1] and low < df['low'][i+1]:
-            swings.append({"time": int(df['time'][i]), "type": "LL", "price": float(low)})
+        # Swing Low (LL)
+        if (low < df.iloc[i-1]['low'] and low < df.iloc[i+1]['low'] and
+            low < df.iloc[i-2]['low'] and low < df.iloc[i+2]['low']):
+            swings.append({
+                "time": int(df.iloc[i]['time']),
+                "type": "LL",
+                "price": float(low)
+            })
 
     return swings
 
@@ -74,9 +97,10 @@ def home():
 
 
 @app.get("/analysis")
-def analysis(ticker="RELIANCE.NS"):
-    df_1h = get_ohlc(ticker, "1h")
-    swings = detect_swings(df_1h)
+def analysis(ticker: str = "RELIANCE.NS"):
+    df = get_ohlc(ticker, "1h")
+
+    swings = detect_swings(df)
     bias = get_bias(swings)
 
     return {
