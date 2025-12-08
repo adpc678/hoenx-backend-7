@@ -5,65 +5,98 @@ import pandas as pd
 
 app = FastAPI()
 
+# -----------------------------------------------------
+# CORS FOR FRONTEND ACCESS
+# -----------------------------------------------------
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["*"],
 )
 
-# ---------------------------------------
-# Fetch OHLC Data
-# ---------------------------------------
+
+# -----------------------------------------------------
+# OHLC Fetcher (Stable version)
+# -----------------------------------------------------
 def get_ohlc(ticker, interval):
     data = yf.download(
         tickers=ticker,
-        period="7d",
+        period="5d",
         interval=interval,
+        auto_adjust=False,
         progress=False
     )
-    
+
     if data.empty:
+        print("⚠ No OHLC returned from Yahoo Finance")
         return pd.DataFrame()
+
+    # Remove rows missing core OHLC
+    data = data.dropna(subset=["Open", "High", "Low", "Close"])
 
     data.reset_index(inplace=True)
 
-    data.rename(columns={
-        "Datetime": "time",
+    # Ensure correct columns (yfinance changes sometimes)
+    rename_map = {}
+    if "Datetime" in data.columns:
+        rename_map["Datetime"] = "time"
+    elif "Date" in data.columns:
+        rename_map["Date"] = "time"
+
+    rename_map.update({
         "Open": "open",
         "High": "high",
         "Low": "low",
         "Close": "close"
-    }, inplace=True)
+    })
 
+    data.rename(columns=rename_map, inplace=True)
+
+    if "time" not in data.columns:
+        print("⚠ No time column found!")
+        return pd.DataFrame()
+
+    # Convert timestamp → seconds
     data["time"] = data["time"].astype("int64") // 10**9
+
+    # Sort data ascending by time to avoid chart assertion errors
+    data = data.sort_values("time")
 
     return data[["time", "open", "high", "low", "close"]]
 
 
-# ---------------------------------------
-# Swing Structure Detection
-# ---------------------------------------
+# -----------------------------------------------------
+# Swing Structure Detection (HH / LL)
+# -----------------------------------------------------
 def detect_swings(df):
     swings = []
+
     if df.empty:
         return swings
 
-    for i in range(2, len(df) - 2):
+    for i in range(2, len(df)-2):
         high = float(df.iloc[i]["high"])
         low = float(df.iloc[i]["low"])
 
-        if (high > float(df.iloc[i-1]["high"]) and high > float(df.iloc[i+1]["high"]) and
-            high > float(df.iloc[i-2]["high"]) and high > float(df.iloc[i+2]["high"])):
+        # HH swing
+        if (high > float(df.iloc[i-1]["high"]) and
+            high > float(df.iloc[i+1]["high"]) and
+            high > float(df.iloc[i-2]["high"]) and
+            high > float(df.iloc[i+2]["high"])):
             swings.append({
                 "time": int(df.iloc[i]["time"]),
                 "type": "HH",
                 "price": high
             })
 
-        if (low < float(df.iloc[i-1]["low"]) and low < float(df.iloc[i+1]["low"]) and
-            low < float(df.iloc[i-2]["low"]) and low < float(df.iloc[i+2]["low"])):
+        # LL swing
+        if (low < float(df.iloc[i-1]["low"]) and
+            low < float(df.iloc[i+1]["low"]) and
+            low < float(df.iloc[i-2]["low"]) and
+            low < float(df.iloc[i+2]["low"])):
             swings.append({
                 "time": int(df.iloc[i]["time"]),
                 "type": "LL",
@@ -73,9 +106,9 @@ def detect_swings(df):
     return swings
 
 
-# ---------------------------------------
-# Higher Timeframe Bias
-# ---------------------------------------
+# -----------------------------------------------------
+# HTF Bias Logic (Simple MSS version)
+# -----------------------------------------------------
 def get_bias(swings):
     if len(swings) < 3:
         return "Unknown"
@@ -92,45 +125,54 @@ def get_bias(swings):
     return "Neutral"
 
 
-# ---------------------------------------
-# Liquidity Zones (Equal Highs/Lows)
-# ---------------------------------------
+# -----------------------------------------------------
+# Liquidity Zones: Equal Highs/Lows (BSL/SSL)
+# -----------------------------------------------------
 def detect_liquidity(df):
-    liquidity = []
-    if df.empty:
-        return liquidity
+    liq = []
+    tolerance = 0.1  # small offset threshold
 
-    tolerance = 0.1  # difference allowed for equal levels
+    for i in range(1, len(df)-1):
+        hi_now = float(df.iloc[i]["high"])
+        hi_prev = float(df.iloc[i-1]["high"])
 
-    for i in range(1, len(df) - 1):
-        # Buy-side Liquidity → Equal Highs
-        if abs(float(df.iloc[i]["high"]) - float(df.iloc[i-1]["high"])) <= tolerance:
-            liquidity.append({
+        lo_now = float(df.iloc[i]["low"])
+        lo_prev = float(df.iloc[i-1]["low"])
+
+        # Equal High → Buy-Side Liquidity
+        if abs(hi_now - hi_prev) <= tolerance:
+            liq.append({
                 "time": int(df.iloc[i]["time"]),
                 "type": "BSL",
-                "level": float(df.iloc[i]["high"])
+                "level": hi_now
             })
 
-        # Sell-side Liquidity → Equal Lows
-        if abs(float(df.iloc[i]["low"]) - float(df.iloc[i-1]["low"])) <= tolerance:
-            liquidity.append({
+        # Equal Low → Sell-Side Liquidity
+        if abs(lo_now - lo_prev) <= tolerance:
+            liq.append({
                 "time": int(df.iloc[i]["time"]),
                 "type": "SSL",
-                "level": float(df.iloc[i]["low"])
+                "level": lo_now
             })
 
-    return liquidity
+    return liq
 
+
+# -----------------------------------------------------
+# ENDPOINTS
+# -----------------------------------------------------
 
 @app.get("/")
-def home():
-    return {"msg": "HOENX Backend V5 Online 🚀"}
+def root():
+    return {"msg": "🔥 HOENX Backend V6 Running — Smart Money Engine Online 🔥"}
 
 
 @app.get("/ohlc")
 def ohlc(ticker: str = "RELIANCE.NS"):
     df = get_ohlc(ticker, "1h")
-    return df.to_dict(orient="records") if not df.empty else []
+    if df.empty:
+        return {"error": "OHLC fetch failed"}
+    return df.to_dict(orient="records")
 
 
 @app.get("/analysis")
@@ -146,3 +188,5 @@ def analysis(ticker: str = "RELIANCE.NS"):
         "swings": swings,
         "liquidity": liquidity
     }
+
+
