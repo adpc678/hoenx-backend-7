@@ -5,7 +5,6 @@ import pandas as pd
 
 app = FastAPI()
 
-# Enable CORS for frontend communication
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -13,10 +12,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# ---------------------------------------------
-# 📈 Smart Money Engine v2 — Structure + Bias
-# ---------------------------------------------
 
 def get_ohlc(ticker, interval):
     data = yf.download(
@@ -31,7 +26,6 @@ def get_ohlc(ticker, interval):
 
     data.reset_index(inplace=True)
 
-    # rename columns for consistency
     data.rename(columns={
         'Datetime': 'time',
         'Open': 'open',
@@ -51,25 +45,31 @@ def detect_swings(df):
         return swings
 
     for i in range(2, len(df) - 2):
-        high = df.iloc[i]['high']
-        low = df.iloc[i]['low']
+        high = float(df.iloc[i]['high'])
+        low = float(df.iloc[i]['low'])
+        h1 = float(df.iloc[i-1]['high'])
+        h2 = float(df.iloc[i+1]['high'])
+        h3 = float(df.iloc[i-2]['high'])
+        h4 = float(df.iloc[i+2]['high'])
+        l1 = float(df.iloc[i-1]['low'])
+        l2 = float(df.iloc[i+1]['low'])
+        l3 = float(df.iloc[i-2]['low'])
+        l4 = float(df.iloc[i+2]['low'])
 
         # Swing High (HH)
-        if (high > df.iloc[i-1]['high'] and high > df.iloc[i+1]['high'] and
-            high > df.iloc[i-2]['high'] and high > df.iloc[i+2]['high']):
+        if high > h1 and high > h2 and high > h3 and high > h4:
             swings.append({
                 "time": int(df.iloc[i]['time']),
                 "type": "HH",
-                "price": float(high)
+                "price": high
             })
 
         # Swing Low (LL)
-        if (low < df.iloc[i-1]['low'] and low < df.iloc[i+1]['low'] and
-            low < df.iloc[i-2]['low'] and low < df.iloc[i+2]['low']):
+        if low < l1 and low < l2 and low < l3 and low < l4:
             swings.append({
                 "time": int(df.iloc[i]['time']),
                 "type": "LL",
-                "price": float(low)
+                "price": low
             })
 
     return swings
@@ -93,13 +93,12 @@ def get_bias(swings):
 
 @app.get("/")
 def home():
-    return {"status": "HOENX Backend V2 Running 🚀"}
+    return {"status": "HOENX Smart Engine V3 Running 🚀"}
 
 
 @app.get("/analysis")
 def analysis(ticker: str = "RELIANCE.NS"):
     df = get_ohlc(ticker, "1h")
-
     swings = detect_swings(df)
     bias = get_bias(swings)
 
