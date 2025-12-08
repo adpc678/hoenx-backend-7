@@ -2,185 +2,130 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import yfinance as yf
 import pandas as pd
+import numpy as np
 
 app = FastAPI()
 
-# -----------------------------------------------------
-# CORS FOR FRONTEND ACCESS
-# -----------------------------------------------------
+# CORS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["*"],
 )
 
-
-# -----------------------------------------------------
-# OHLC Fetcher (Stable version)
-# -----------------------------------------------------
-def get_ohlc(ticker, interval):
+def safe_yahoo(ticker, interval="1d", period="5d"):
     data = yf.download(
         tickers=ticker,
-        period="5d",
+        period=period,
         interval=interval,
         auto_adjust=False,
         progress=False
     )
 
     if data.empty:
-        print("⚠ No OHLC returned from Yahoo Finance")
-        return pd.DataFrame()
+        print("⚠ Empty Download Returned")
+        return None
+    
+    data = data.reset_index()
+    # Ensure column naming consistency
+    data.columns = [col.capitalize() for col in data.columns]
+    # We only need OHLC
+    if not all(col in data.columns for col in ["Open", "High", "Low", "Close"]):
+        print("⚠ Missing OHLC Columns")
+        return None
 
-    # Remove rows missing core OHLC
-    data = data.dropna(subset=["Open", "High", "Low", "Close"])
+    data["time"] = data["Datetime"].astype(int) // 10**9 if "Datetime" in data.columns else data["Date"].astype(int) // 10**9
+    return data
 
-    data.reset_index(inplace=True)
+@app.get("/")
+def home():
+    return {"status": "HOENX Backend Running 🔥"}
 
-    # Ensure correct columns (yfinance changes sometimes)
-    rename_map = {}
-    if "Datetime" in data.columns:
-        rename_map["Datetime"] = "time"
-    elif "Date" in data.columns:
-        rename_map["Date"] = "time"
+@app.get("/ohlc")
+def ohlc(ticker: str):
+    df = safe_yahoo(ticker, interval="5m", period="5d")
+    if df is None:
+        return []
 
-    rename_map.update({
-        "Open": "open",
-        "High": "high",
-        "Low": "low",
-        "Close": "close"
-    })
+    return [
+        {
+            "time": int(row["time"]),
+            "open": float(row["Open"]),
+            "high": float(row["High"]),
+            "low": float(row["Low"]),
+            "close": float(row["Close"]),
+        }
+        for _, row in df.iterrows()
+    ]
 
-    data.rename(columns=rename_map, inplace=True)
-
-    if "time" not in data.columns:
-        print("⚠ No time column found!")
-        return pd.DataFrame()
-
-    # Convert timestamp → seconds
-    data["time"] = data["time"].astype("int64") // 10**9
-
-    # Sort data ascending by time to avoid chart assertion errors
-    data = data.sort_values("time")
-
-    return data[["time", "open", "high", "low", "close"]]
-
-
-# -----------------------------------------------------
-# Swing Structure Detection (HH / LL)
-# -----------------------------------------------------
 def detect_swings(df):
     swings = []
-
-    if df.empty:
-        return swings
+    df = df.reset_index(drop=True)
 
     for i in range(2, len(df)-2):
-        high = float(df.iloc[i]["high"])
-        low = float(df.iloc[i]["low"])
+        h = df.at[i, "High"]
+        l = df.at[i, "Low"]
 
-        # HH swing
-        if (high > float(df.iloc[i-1]["high"]) and
-            high > float(df.iloc[i+1]["high"]) and
-            high > float(df.iloc[i-2]["high"]) and
-            high > float(df.iloc[i+2]["high"])):
+        # HH Logic
+        if h > df.at[i-1, "High"] and h > df.at[i+1, "High"]:
             swings.append({
-                "time": int(df.iloc[i]["time"]),
+                "time": int(df.at[i, "time"]),
                 "type": "HH",
-                "price": high
+                "price": float(h)
             })
 
-        # LL swing
-        if (low < float(df.iloc[i-1]["low"]) and
-            low < float(df.iloc[i+1]["low"]) and
-            low < float(df.iloc[i-2]["low"]) and
-            low < float(df.iloc[i+2]["low"])):
+        # LL Logic
+        if l < df.at[i-1, "Low"] and l < df.at[i+1, "Low"]:
             swings.append({
-                "time": int(df.iloc[i]["time"]),
+                "time": int(df.at[i, "time"]),
                 "type": "LL",
-                "price": low
+                "price": float(l)
             })
 
     return swings
 
-
-# -----------------------------------------------------
-# HTF Bias Logic (Simple MSS version)
-# -----------------------------------------------------
-def get_bias(swings):
-    if len(swings) < 3:
-        return "Unknown"
-
-    last = swings[-1]
-    prev = swings[-3]
-
-    if last["type"] == "HH" and prev["type"] == "HH" and last["price"] > prev["price"]:
-        return "Bullish"
-
-    if last["type"] == "LL" and prev["type"] == "LL" and last["price"] < prev["price"]:
-        return "Bearish"
-
-    return "Neutral"
-
-
-# -----------------------------------------------------
-# Liquidity Zones: Equal Highs/Lows (BSL/SSL)
-# -----------------------------------------------------
-def detect_liquidity(df):
+def detect_liquidity(swings):
     liq = []
-    tolerance = 0.1  # small offset threshold
+    for i in range(2, len(swings)):
+        prev = swings[i-1]
+        curr = swings[i]
 
-    for i in range(1, len(df)-1):
-        hi_now = float(df.iloc[i]["high"])
-        hi_prev = float(df.iloc[i-1]["high"])
-
-        lo_now = float(df.iloc[i]["low"])
-        lo_prev = float(df.iloc[i-1]["low"])
-
-        # Equal High → Buy-Side Liquidity
-        if abs(hi_now - hi_prev) <= tolerance:
+        # Bearish Swing Liquidity
+        if prev["type"] == "HH" and curr["type"] == "HH" and curr["price"] < prev["price"]:
             liq.append({
-                "time": int(df.iloc[i]["time"]),
+                "time": curr["time"],
                 "type": "BSL",
-                "level": hi_now
+                "level": float(curr["price"])
             })
 
-        # Equal Low → Sell-Side Liquidity
-        if abs(lo_now - lo_prev) <= tolerance:
+        # Bullish Swing Liquidity
+        if prev["type"] == "LL" and curr["type"] == "LL" and curr["price"] > prev["price"]:
             liq.append({
-                "time": int(df.iloc[i]["time"]),
+                "time": curr["time"],
                 "type": "SSL",
-                "level": lo_now
+                "level": float(curr["price"])
             })
-
     return liq
 
 
-# -----------------------------------------------------
-# ENDPOINTS
-# -----------------------------------------------------
-
-@app.get("/")
-def root():
-    return {"msg": "🔥 HOENX Backend V6 Running — Smart Money Engine Online 🔥"}
-
-
-@app.get("/ohlc")
-def ohlc(ticker: str = "RELIANCE.NS"):
-    df = get_ohlc(ticker, "1h")
-    if df.empty:
-        return {"error": "OHLC fetch failed"}
-    return df.to_dict(orient="records")
-
-
 @app.get("/analysis")
-def analysis(ticker: str = "RELIANCE.NS"):
-    df = get_ohlc(ticker, "1h")
+def analysis(ticker: str):
+    df = safe_yahoo(ticker, interval="1h", period="20d")
+    if df is None:
+        return {"error": "No data found"}
+
     swings = detect_swings(df)
-    bias = get_bias(swings)
-    liquidity = detect_liquidity(df)
+    liquidity = detect_liquidity(swings)
+
+    # Market Bias: Simple HH LL logic
+    bias = "Neutral"
+    if len(swings) > 3:
+        if swings[-1]["type"] == "HH":
+            bias = "Bullish"
+        elif swings[-1]["type"] == "LL":
+            bias = "Bearish"
 
     return {
         "ticker": ticker,
@@ -188,5 +133,3 @@ def analysis(ticker: str = "RELIANCE.NS"):
         "swings": swings,
         "liquidity": liquidity
     }
-
-
