@@ -5,47 +5,55 @@ import pandas as pd
 
 app = FastAPI()
 
-# CORS enable
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["*"],
+    allow_headers=["*"]
 )
-
-# ---------------------------------------------
-# 🧠 Smart Money Structure + Bias Engine (V2)
-# ---------------------------------------------
 
 def get_ohlc(ticker, interval):
     data = yf.download(tickers=ticker, period="5d", interval=interval)
+
+    if data.empty:
+        return pd.DataFrame()
+
+    # Standardize column names
     data.reset_index(inplace=True)
-    data['time'] = (data['Datetime'].astype('int64') // 10**9)
-    return data[['time', 'Open', 'High', 'Low', 'Close']]
+    data.rename(columns={
+        'Datetime': 'time',
+        'Open': 'open',
+        'High': 'high',
+        'Low': 'low',
+        'Close': 'close'
+    }, inplace=True)
+
+    data['time'] = data['time'].astype('int64') // 10**9
+
+    return data[['time', 'open', 'high', 'low', 'close']]
 
 
 def detect_swings(df):
     swings = []
+    if df.empty:
+        return swings
+
     for i in range(2, len(df) - 2):
-        high = df['High'][i]
-        low = df['Low'][i]
+        high = df['high'][i]
+        low = df['low'][i]
 
-        # Swing High Detection
-        if high > df['High'][i-1] and high > df['High'][i+1]:
-            if high > df['High'][i-2] and high > df['High'][i+2]:
-                swings.append({"time": int(df['time'][i]), "type": "HH", "price": float(high)})
+        if high > df['high'][i-1] and high > df['high'][i+1]:
+            swings.append({"time": int(df['time'][i]), "type": "HH", "price": float(high)})
 
-        # Swing Low Detection
-        if low < df['Low'][i-1] and low < df['Low'][i+1]:
-            if low < df['Low'][i-2] and low < df['Low'][i+2]:
-                swings.append({"time": int(df['time'][i]), "type": "LL", "price": float(low)})
+        if low < df['low'][i-1] and low < df['low'][i+1]:
+            swings.append({"time": int(df['time'][i]), "type": "LL", "price": float(low)})
 
     return swings
 
 
 def get_bias(swings):
-    if len(swings) < 4:
+    if len(swings) < 3:
         return "Unknown"
 
     last = swings[-1]
@@ -53,6 +61,7 @@ def get_bias(swings):
 
     if last["type"] == "HH" and prev["type"] == "HH" and last["price"] > prev["price"]:
         return "Bullish"
+
     if last["type"] == "LL" and prev["type"] == "LL" and last["price"] < prev["price"]:
         return "Bearish"
 
